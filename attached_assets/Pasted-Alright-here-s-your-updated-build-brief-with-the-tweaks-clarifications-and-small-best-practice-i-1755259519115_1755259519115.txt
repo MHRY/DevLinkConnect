@@ -1,0 +1,168 @@
+Alright — here’s your updated build brief with the tweaks, clarifications, and small best-practice improvements baked in.
+I’ve kept your structure but refined language and added missing technical guardrails so the dev can run with it confidently.
+
+⸻
+
+PROJECT BRIEF
+
+You are my expert full-stack pair-programmer. Build a lightweight, production-ready ChatGPT-style web app that talks to the OpenAI API with streaming. Deliver a complete MVP with clean code, clear structure, and deployability.
+
+⸻
+
+Goal
+
+A minimal, fast chat UI (like ChatGPT) with:
+	•	Model selector (check availability via capability API; grey out missing ones)
+	•	Streaming responses (SSE with proper headers)
+	•	Token usage + estimated cost per message/thread
+	•	Conversation history
+	•	API key via environment variable (never exposed client-side)
+
+⸻
+
+Tech Stack (preferred)
+	•	Frontend: React + Vite (or Next.js if you prefer). TypeScript. Tailwind for styling.
+	•	Backend: Node.js + Express (or Next.js API routes). TypeScript. OpenAI official Node SDK (Responses API with streaming).
+	•	Persistence: LocalStorage for conversations (MVP). Optional SQLite (better).
+	•	Auth: None (MVP). Hide keys server-side only.
+
+⸻
+
+Features (MVP)
+
+1. Chat UI
+	•	Input box with “Send” and Shift+Enter for newline.
+	•	Message bubbles (user vs assistant).
+	•	Streaming tokens to the UI via Server-Sent Events (text/event-stream), with Cache-Control: no-cache, Connection: keep-alive.
+	•	“Stop generating” control using AbortController (client sends abort; server cancels OpenAI stream).
+	•	Auto-scroll + copy-to-clipboard on messages.
+
+2. Model Selector
+	•	Default: gpt-4o-mini (cheap, good).
+	•	Also include: gpt-4o, o3-mini, o1-mini (if available), plus “temperature” slider.
+	•	Save last selection per conversation.
+	•	Fall back gracefully if a model isn’t available on the account.
+
+3. System Prompt
+	•	Collapsible editor at top; persists per conversation.
+
+4. Conversations
+	•	New chat / rename / delete.
+	•	Save to LocalStorage (MVP). Provide a small repository interface so we can swap to SQLite later.
+
+5. Token + Cost
+	•	Display prompt tokens, completion tokens, total tokens (from API usage if available).
+	•	Maintain a pricing map in pricing.ts (constants) and show estimated cost per turn and conversation total.
+	•	Example pricing (adjustable):
+	•	gpt-4o: input $2.50 / 1M, output $10 / 1M
+	•	gpt-4o-mini: input $0.15 / 1M, output $0.60 / 1M
+	•	o3-mini: input $1.10 / 1M, output $4.40 / 1M
+	•	If usage data not returned, estimate tokens using tiktoken or @dqbd/tiktoken and show an ≈ symbol.
+
+6. File-safe API Design
+	•	Never expose OPENAI_API_KEY to the client.
+	•	Client → /api/chat with { messages, model, system, temperature, stream: true }.
+	•	Server calls OpenAI, streams response back to client. Use error handling and timeouts.
+	•	Return:
+	•	HTTP 400 for invalid params
+	•	401 when OPENAI_API_KEY missing
+	•	429 for rate limit
+	•	502/504 for upstream errors (include retry-after if available)
+
+7. Nice-to-have (if time)
+	•	Image understanding: Attach image → send to gpt-4o (vision). Show inline thumbnails.
+	•	Image generation: Simple prompt → call Images API (gpt-image-1) and show results.
+	•	Voice input (browser): Use Web Speech API for mic → text.
+	•	Export conversation as JSON/Markdown.
+
+⸻
+
+API Contract
+
+POST /api/chat
+
+// request
+{
+  model: string; // "gpt-4o-mini", etc.
+  messages: { role: "system"|"user"|"assistant"; content: string }[];
+  temperature?: number; // default 0.7
+  stream?: boolean; // default true
+}
+
+// server behavior
+// - Calls OpenAI Responses API (or chat endpoint) with streaming.
+// - Sends SSE:
+//   event: token
+//   data: {"delta":"..."}
+//   ...
+//   event: done
+//   data: {"usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}}
+// - Ends with usage info if available.
+
+
+
+POST /api/images (optional, for generation)
+{ prompt: string, size?: "1024x1024"|"512x512" } -> returns URL/base64
+
+Environment & Security
+	•	.env (server only):
+OPENAI_API_KEY=sk-...
+PORT=3000
+
+	•	Provide .env.example for setup.
+	•	Enable CORS in dev only; restrict in prod.
+Streaming Implementation
+	•	Use OpenAI SDK’s streaming interface (or fetch with ReadableStream) server-side.
+	•	Flush after each token chunk.
+	•	Client progressively renders tokens.
+	•	Client can abort mid-stream; server must cancel OpenAI request.
+
+⸻
+
+UI/UX Requirements
+	•	Responsive, clean layout.
+	•	Left sidebar for conversations; main pane for chat.
+	•	Top bar: model selector, temperature, “New Chat”, token/cost badges.
+	•	Message hover actions: copy, delete.
+	•	Empty state with quick examples.
+	•	Mobile safe-area and input focus fixes (esp. iOS Safari).
+
+⸻
+
+Error Handling
+	•	Graceful error banners/toasts.
+	•	Retry button on failed requests.
+	•	Guardrails for missing API key or network failures.
+
+⸻
+
+Code Quality
+	•	TypeScript end-to-end.
+	•	ESLint + Prettier.
+	•	Modular services: openaiClient, chatService, tokenCostService, storageService.
+	•	Unit tests for tokenCostService covering:
+	•	API usage present
+	•	API usage missing (estimate)
+	•	Mixed-model conversation totals
+
+⸻
+
+README
+	•	Install, run, build, deploy (Replit / Vercel / Render).
+	•	How to set API key.
+	•	Notes on pricing and how estimates are computed.
+	•	Caveats about Plus vs API billing.
+
+⸻
+
+Deliverables
+	•	Working app with streaming chat.
+	•	Model selection & system prompt.
+	•	Token + cost estimates.
+	•	Conversation persistence.
+	•	Optional image understanding/generation if time.
+
+
+
+
+
