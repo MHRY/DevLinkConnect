@@ -1,0 +1,265 @@
+import type { Express } from "express";
+import { createServer, type Server } from "http";
+import { storage } from "./storage.js";
+import { OpenAIService } from "./services/openaiService.js";
+import { ConversationService } from "./services/conversationService.js";
+import { TokenCostService } from "./services/tokenCostService.js";
+import { chatRequestSchema, insertConversationSchema } from "@shared/schema";
+import { z } from "zod";
+
+export async function registerRoutes(app: Express): Promise<Server> {
+  
+  // Middleware to check API key
+  const checkApiKey = (req: any, res: any, next: any) => {
+    if (!process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY_ENV_VAR) {
+      return res.status(401).json({ error: "OpenAI API key not configured" });
+    }
+    next();
+  };
+
+  // Chat streaming endpoint
+  app.post('/api/chat', checkApiKey, async (req, res) => {
+    try {
+      const body = chatRequestSchema.parse(req.body);
+      const { conversationId, messages, model, temperature, systemPrompt, stream } = body;
+
+      // Prepare messages for OpenAI
+      const openaiMessages: Array<{ role: "user" | "assistant" | "system"; content: string }> = [];
+      
+      if (systemPrompt) {
+        openaiMessages.push({ role: "system", content: systemPrompt });
+      }
+      
+      openaiMessages.push(...messages);
+
+      if (stream) {
+        // Set SSE headers
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+        // Handle client disconnect
+        const abortController = new AbortController();
+        req.on('close', () => {
+          abortController.abort();
+        });
+
+        try {
+          const streamResponse = await OpenAIService.streamChat({
+            messages: openaiMessages,
+            model,
+            temperature,
+            abortController,
+          });
+
+          let fullContent = '';
+          let completionTokens = 0;
+
+          for await (const chunk of streamResponse.stream) {
+            if (chunk.type === 'token') {
+              fullContent += chunk.content;
+              res.write(`event: token\ndata: ${JSON.stringify({ delta: chunk.content })}\n\n`);
+            } else if (chunk.type === 'done') {
+              // Estimate completion tokens if not provided
+              if (!chunk.usage?.completion_tokens) {
+                completionTokens = TokenCostService.estimateTokens(fullContent);
+              } else {
+                completionTokens = chunk.usage.completion_tokens;
+              }
+
+              const promptTokens = chunk.usage?.prompt_tokens || TokenCostService.estimateMessageTokens(openaiMessages);
+              const totalTokens = promptTokens + completionTokens;
+
+              // Calculate costs
+              const promptCost = TokenCostService.calculateCostInMicroDollars(promptTokens, model, false);
+              const completionCost = TokenCostService.calculateCostInMicroDollars(completionTokens, model, true);
+
+              res.write(`event: done\ndata: ${JSON.stringify({
+                usage: {
+                  prompt_tokens: promptTokens,
+                  completion_tokens: completionTokens,
+                  total_tokens: totalTokens,
+                  prompt_cost: promptCost,
+                  completion_cost: completionCost,
+                  total_cost: promptCost + completionCost,
+                }
+              })}\n\n`);
+
+              // Save messages to conversation if conversationId provided
+              if (conversationId && fullContent.trim()) {
+                await ConversationService.addMessage({
+                  conversationId,
+                  role: "user",
+                  content: messages[messages.length - 1].content,
+                  tokens: promptTokens,
+                  cost: promptCost,
+                });
+
+                await ConversationService.addMessage({
+                  conversationId,
+                  role: "assistant",
+                  content: fullContent,
+                  tokens: completionTokens,
+                  cost: completionCost,
+                });
+              }
+
+              res.end();
+              return;
+            } else if (chunk.type === 'aborted') {
+              res.write(`event: aborted\ndata: {}\n\n`);
+              res.end();
+              return;
+            }
+          }
+        } catch (error: any) {
+          console.error('Streaming error:', error);
+          res.write(`event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`);
+          res.end();
+        }
+      } else {
+        // Non-streaming response (fallback)
+        res.status(400).json({ error: "Non-streaming responses not implemented" });
+      }
+    } catch (error: any) {
+      console.error('Chat API error:', error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: "Invalid request data", details: error.errors });
+      }
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Get all conversations
+  app.get('/api/conversations', async (req, res) => {
+    try {
+      const conversations = await ConversationService.getAllConversations();
+      res.json(conversations);
+    } catch (error: any) {
+      console.error('Get conversations error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Create new conversation
+  app.post('/api/conversations', async (req, res) => {
+    try {
+      const data = insertConversationSchema.parse(req.body);
+      const conversation = await ConversationService.createConversation(data);
+      res.status(201).json(conversation);
+    } catch (error: any) {
+      console.error('Create conversation error:', error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: "Invalid request data", details: error.errors });
+      }
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Get conversation with messages
+  app.get('/api/conversations/:id', async (req, res) => {
+    try {
+      const { id } = req.params;
+      const conversation = await ConversationService.getConversation(id);
+      
+      if (!conversation) {
+        return res.status(404).json({ error: "Conversation not found" });
+      }
+
+      const messages = await ConversationService.getMessages(id);
+      res.json({ ...conversation, messages });
+    } catch (error: any) {
+      console.error('Get conversation error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Update conversation
+  app.patch('/api/conversations/:id', async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = insertConversationSchema.partial().parse(req.body);
+      const conversation = await ConversationService.updateConversation(id, updates);
+      
+      if (!conversation) {
+        return res.status(404).json({ error: "Conversation not found" });
+      }
+
+      res.json(conversation);
+    } catch (error: any) {
+      console.error('Update conversation error:', error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: "Invalid request data", details: error.errors });
+      }
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Delete conversation
+  app.delete('/api/conversations/:id', async (req, res) => {
+    try {
+      const { id } = req.params;
+      const deleted = await ConversationService.deleteConversation(id);
+      
+      if (!deleted) {
+        return res.status(404).json({ error: "Conversation not found" });
+      }
+
+      res.status(204).send();
+    } catch (error: any) {
+      console.error('Delete conversation error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Delete message
+  app.delete('/api/messages/:id', async (req, res) => {
+    try {
+      const { id } = req.params;
+      const deleted = await ConversationService.deleteMessage(id);
+      
+      if (!deleted) {
+        return res.status(404).json({ error: "Message not found" });
+      }
+
+      res.status(204).send();
+    } catch (error: any) {
+      console.error('Delete message error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Check model availability
+  app.get('/api/models/check/:model', checkApiKey, async (req, res) => {
+    try {
+      const { model } = req.params;
+      const available = await OpenAIService.checkModelAvailability(model);
+      res.json({ model, available });
+    } catch (error: any) {
+      console.error('Model check error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Generate image (optional feature)
+  app.post('/api/images', checkApiKey, async (req, res) => {
+    try {
+      const { prompt, size = "1024x1024" } = req.body;
+      
+      if (!prompt) {
+        return res.status(400).json({ error: "Prompt is required" });
+      }
+
+      const result = await OpenAIService.generateImage(prompt, size as any);
+      res.json(result);
+    } catch (error: any) {
+      console.error('Image generation error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  const httpServer = createServer(app);
+  return httpServer;
+}
