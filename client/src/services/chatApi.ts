@@ -70,6 +70,12 @@ export class ChatApi {
           if (line.startsWith('event: ')) {
             const event = line.substring(7).trim();
             console.log('Event:', event);
+            
+            // Handle abort events gracefully
+            if (event === 'aborted') {
+              console.log('Stream aborted by server');
+              return;
+            }
             continue;
           }
           
