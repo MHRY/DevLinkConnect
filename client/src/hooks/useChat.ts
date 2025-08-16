@@ -63,6 +63,8 @@ export function useChat() {
         systemPrompt,
         stream: true,
       }, (chunk: StreamChunk) => {
+        console.log('Received chunk:', chunk); // Debug logging
+        
         if (chunk.type === 'token' && chunk.content) {
           fullContent += chunk.content;
           setStreamingContent(fullContent);
@@ -86,6 +88,7 @@ export function useChat() {
           setIsStreaming(false);
           setStreamingContent("");
         } else if (chunk.type === 'error') {
+          console.error('Stream error:', chunk.error);
           toast({
             title: "Error",
             description: chunk.error || "An error occurred during streaming",
@@ -94,6 +97,7 @@ export function useChat() {
           setIsStreaming(false);
           setStreamingContent("");
         } else if (chunk.type === 'aborted') {
+          console.log('Stream aborted');
           setIsStreaming(false);
           setStreamingContent("");
         }

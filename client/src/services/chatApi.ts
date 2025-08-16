@@ -16,6 +16,8 @@ export class ChatApi {
     onChunk: (chunk: StreamChunk) => void,
     abortController?: AbortController
   ): Promise<void> {
+    console.log('Starting stream chat with request:', request);
+    
     const response = await fetch('/api/chat', {
       method: 'POST',
       headers: {
@@ -25,9 +27,18 @@ export class ChatApi {
       signal: abortController?.signal,
     });
 
+    console.log('Response status:', response.status);
+
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || `HTTP ${response.status}`);
+      let errorMessage = `HTTP ${response.status}`;
+      try {
+        const error = await response.json();
+        errorMessage = error.error || errorMessage;
+      } catch (e) {
+        // If response is not JSON, use status text
+        errorMessage = response.statusText || errorMessage;
+      }
+      throw new Error(errorMessage);
     }
 
     const reader = response.body?.getReader();
@@ -42,7 +53,10 @@ export class ChatApi {
       while (true) {
         const { done, value } = await reader.read();
         
-        if (done) break;
+        if (done) {
+          console.log('Stream completed');
+          break;
+        }
 
         buffer += decoder.decode(value, { stream: true });
         
@@ -51,14 +65,19 @@ export class ChatApi {
         buffer = lines.pop() || ''; // Keep incomplete line in buffer
 
         for (const line of lines) {
+          if (line.trim() === '') continue; // Skip empty lines
+          
           if (line.startsWith('event: ')) {
-            const event = line.substring(7);
+            const event = line.substring(7).trim();
+            console.log('Event:', event);
             continue;
           }
           
           if (line.startsWith('data: ')) {
             try {
-              const data = JSON.parse(line.substring(6));
+              const dataStr = line.substring(6).trim();
+              console.log('Data line:', dataStr);
+              const data = JSON.parse(dataStr);
               
               if (data.delta) {
                 onChunk({ type: 'token', content: data.delta });
@@ -68,10 +87,17 @@ export class ChatApi {
                 onChunk({ type: 'error', error: data.error });
               }
             } catch (e) {
-              console.error('Failed to parse SSE data:', line);
+              console.error('Failed to parse SSE data:', line, 'Error:', e);
             }
           }
         }
+      }
+    } catch (error: any) {
+      console.error('Stream reading error:', error);
+      if (error.name === 'AbortError') {
+        onChunk({ type: 'aborted' });
+      } else {
+        onChunk({ type: 'error', error: error.message });
       }
     } finally {
       reader.releaseLock();
