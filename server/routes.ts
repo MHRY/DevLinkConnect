@@ -115,9 +115,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }
           }
         } catch (error: any) {
-          console.error('Streaming error:', error);
-          res.write(`event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`);
-          res.end();
+          if (error.name === 'AbortError' || error.constructor.name === 'APIUserAbortError') {
+            console.info('Stream aborted by client');
+            res.write(`event: aborted\ndata: {}\n\n`);
+            res.end();
+          } else {
+            console.error('Streaming error:', error);
+            res.write(`event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`);
+            res.end();
+          }
         }
       } else {
         // Non-streaming response (fallback)
