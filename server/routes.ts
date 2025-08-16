@@ -11,9 +11,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   
   // Middleware to check API key
   const checkApiKey = (req: any, res: any, next: any) => {
-    if (!process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY_ENV_VAR) {
+    const apiKey = process.env.OPENAI_API_KEY || process.env.OPENAI_API_KEY_ENV_VAR;
+    
+    if (!apiKey) {
+      console.error('OpenAI API key not configured');
       return res.status(401).json({ error: "OpenAI API key not configured" });
     }
+    
+    if (!apiKey.startsWith('sk-')) {
+      console.error('Invalid OpenAI API key format');
+      return res.status(401).json({ error: "Invalid OpenAI API key format" });
+    }
+    
+    console.log('API key configured correctly');
     next();
   };
 
@@ -57,61 +67,83 @@ export async function registerRoutes(app: Express): Promise<Server> {
           let fullContent = '';
           let completionTokens = 0;
 
-          for await (const chunk of streamResponse.stream) {
-            if (chunk.type === 'token') {
-              fullContent += chunk.content;
-              res.write(`event: token\ndata: ${JSON.stringify({ delta: chunk.content })}\n\n`);
-            } else if (chunk.type === 'done') {
-              // Estimate completion tokens if not provided
-              if (!chunk.usage?.completion_tokens) {
-                completionTokens = TokenCostService.estimateTokens(fullContent);
-              } else {
-                completionTokens = chunk.usage.completion_tokens;
+          try {
+            for await (const chunk of streamResponse.stream) {
+              // Check if connection is still active
+              if (req.destroyed || res.destroyed) {
+                console.log('Client disconnected, stopping stream');
+                abortController.abort();
+                break;
               }
 
-              const promptTokens = chunk.usage?.prompt_tokens || TokenCostService.estimateMessageTokens(openaiMessages);
-              const totalTokens = promptTokens + completionTokens;
-
-              // Calculate costs
-              const promptCost = TokenCostService.calculateCostInMicroDollars(promptTokens, model, false);
-              const completionCost = TokenCostService.calculateCostInMicroDollars(completionTokens, model, true);
-
-              res.write(`event: done\ndata: ${JSON.stringify({
-                usage: {
-                  prompt_tokens: promptTokens,
-                  completion_tokens: completionTokens,
-                  total_tokens: totalTokens,
-                  prompt_cost: promptCost,
-                  completion_cost: completionCost,
-                  total_cost: promptCost + completionCost,
+              if (chunk.type === 'token') {
+                fullContent += chunk.content;
+                res.write(`data: ${JSON.stringify({ delta: chunk.content })}\n\n`);
+                res.flush?.(); // Ensure data is sent immediately
+              } else if (chunk.type === 'done') {
+                // Estimate completion tokens if not provided
+                if (!chunk.usage?.completion_tokens) {
+                  completionTokens = TokenCostService.estimateTokens(fullContent);
+                } else {
+                  completionTokens = chunk.usage.completion_tokens;
                 }
-              })}\n\n`);
 
-              // Save messages to conversation if conversationId provided
-              if (conversationId && fullContent.trim()) {
-                await ConversationService.addMessage({
-                  conversationId,
-                  role: "user",
-                  content: messages[messages.length - 1].content,
-                  tokens: promptTokens,
-                  cost: promptCost,
-                });
+                const promptTokens = chunk.usage?.prompt_tokens || TokenCostService.estimateMessageTokens(openaiMessages);
+                const totalTokens = promptTokens + completionTokens;
 
-                await ConversationService.addMessage({
-                  conversationId,
-                  role: "assistant",
-                  content: fullContent,
-                  tokens: completionTokens,
-                  cost: completionCost,
-                });
+                // Calculate costs
+                const promptCost = TokenCostService.calculateCostInMicroDollars(promptTokens, model, false);
+                const completionCost = TokenCostService.calculateCostInMicroDollars(completionTokens, model, true);
+
+                res.write(`data: ${JSON.stringify({
+                  usage: {
+                    prompt_tokens: promptTokens,
+                    completion_tokens: completionTokens,
+                    total_tokens: totalTokens,
+                    prompt_cost: promptCost,
+                    completion_cost: completionCost,
+                    total_cost: promptCost + completionCost,
+                  }
+                })}\n\n`);
+
+                // Save messages to conversation if conversationId provided
+                if (conversationId && fullContent.trim()) {
+                  try {
+                    await ConversationService.addMessage({
+                      conversationId,
+                      role: "user",
+                      content: messages[messages.length - 1].content,
+                      tokens: promptTokens,
+                      cost: promptCost,
+                    });
+
+                    await ConversationService.addMessage({
+                      conversationId,
+                      role: "assistant",
+                      content: fullContent,
+                      tokens: completionTokens,
+                      cost: completionCost,
+                    });
+                  } catch (dbError) {
+                    console.error('Error saving messages to conversation:', dbError);
+                  }
+                }
+
+                res.write(`data: [DONE]\n\n`);
+                res.end();
+                return;
+              } else if (chunk.type === 'aborted') {
+                console.log('Stream aborted');
+                res.write(`data: ${JSON.stringify({ error: 'Stream aborted' })}\n\n`);
+                res.end();
+                return;
               }
-
+            }
+          } catch (streamError) {
+            console.error('Stream processing error:', streamError);
+            if (!res.destroyed) {
+              res.write(`data: ${JSON.stringify({ error: streamError.message })}\n\n`);
               res.end();
-              return;
-            } else if (chunk.type === 'aborted') {
-              res.write(`event: aborted\ndata: {}\n\n`);
-              res.end();
-              return;
             }
           }
         } catch (error: any) {

@@ -39,8 +39,16 @@ export class OpenAIService {
       let completionTokens = 0;
 
       const wrappedStream = async function* () {
+        let isStreamCompleted = false;
+        
         try {
           for await (const chunk of stream) {
+            // Check if aborted
+            if (abortController?.signal.aborted) {
+              yield { type: 'aborted' };
+              return;
+            }
+
             const delta = chunk.choices[0]?.delta;
             
             if (delta?.content) {
@@ -56,29 +64,41 @@ export class OpenAIService {
               promptTokens = chunk.usage.prompt_tokens || 0;
               completionTokens = chunk.usage.completion_tokens || 0;
             }
+
+            // Check if this is the final chunk
+            if (chunk.choices[0]?.finish_reason) {
+              isStreamCompleted = true;
+              break;
+            }
           }
 
           // If no usage info from API, estimate tokens
           if (!totalTokens) {
             promptTokens = TokenCostService.estimateMessageTokens(messages);
-            // We don't have the completion text here, so this will be updated when we have the full response
           }
 
-          yield {
-            type: 'done',
-            usage: {
-              total_tokens: totalTokens,
-              prompt_tokens: promptTokens,
-              completion_tokens: completionTokens,
-            },
-          };
-        } catch (error) {
-          if (error.name === 'AbortError') {
+          // Only yield done if stream completed successfully
+          if (isStreamCompleted) {
             yield {
-              type: 'aborted',
+              type: 'done',
+              usage: {
+                total_tokens: totalTokens,
+                prompt_tokens: promptTokens,
+                completion_tokens: completionTokens,
+              },
             };
+          }
+        } catch (error: any) {
+          console.error('OpenAI streaming error:', error);
+          
+          if (error.name === 'AbortError' || abortController?.signal.aborted) {
+            yield { type: 'aborted' };
           } else {
-            throw error;
+            // Don't re-throw, yield error instead
+            yield { 
+              type: 'error', 
+              error: error.message || 'Streaming error occurred' 
+            };
           }
         }
       };

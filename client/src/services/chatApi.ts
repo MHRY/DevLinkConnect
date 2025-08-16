@@ -77,6 +77,13 @@ export class ChatApi {
             try {
               const dataStr = line.substring(6).trim();
               console.log('Data line:', dataStr);
+              
+              // Handle [DONE] marker
+              if (dataStr === '[DONE]') {
+                console.log('Stream done marker received');
+                return;
+              }
+              
               const data = JSON.parse(dataStr);
               
               if (data.delta) {
@@ -87,7 +94,10 @@ export class ChatApi {
                 onChunk({ type: 'error', error: data.error });
               }
             } catch (e) {
-              console.error('Failed to parse SSE data:', line, 'Error:', e);
+              const dataStr = line.substring(6).trim();
+              if (dataStr !== '[DONE]') {
+                console.error('Failed to parse SSE data:', line, 'Error:', e);
+              }
             }
           }
         }
