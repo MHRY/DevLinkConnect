@@ -281,6 +281,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Test OpenAI API connection
+  app.get('/api/test-openai', checkApiKey, async (req, res) => {
+    try {
+      console.log('Testing OpenAI API connection...');
+      
+      // Test with a simple non-streaming request first
+      const testMessages = [
+        { role: "user" as const, content: "Say 'Hello, OpenAI API is working!' and nothing else." }
+      ];
+
+      const streamResponse = await OpenAIService.streamChat({
+        messages: testMessages,
+        model: 'gpt-4o-mini',
+        temperature: 0.1,
+      });
+
+      let responseContent = '';
+      let tokenCount = 0;
+
+      for await (const chunk of streamResponse.stream) {
+        if (chunk.type === 'token' && chunk.content) {
+          responseContent += chunk.content;
+        } else if (chunk.type === 'done') {
+          tokenCount = chunk.usage?.total_tokens || 0;
+          break;
+        } else if (chunk.type === 'error') {
+          throw new Error(chunk.error);
+        }
+      }
+
+      console.log('OpenAI API test successful:', { responseContent, tokenCount });
+
+      res.json({
+        success: true,
+        message: 'OpenAI API is working correctly',
+        testResponse: responseContent,
+        tokens: tokenCount,
+        apiKeyStatus: 'valid',
+        model: 'gpt-4o-mini'
+      });
+
+    } catch (error: any) {
+      console.error('OpenAI API test failed:', error);
+      
+      let errorDetails = {
+        success: false,
+        message: 'OpenAI API test failed',
+        error: error.message,
+        apiKeyStatus: 'unknown'
+      };
+
+      // Provide more specific error information
+      if (error.status === 401) {
+        errorDetails.apiKeyStatus = 'invalid';
+        errorDetails.message = 'Invalid OpenAI API key';
+      } else if (error.status === 429) {
+        errorDetails.apiKeyStatus = 'valid';
+        errorDetails.message = 'Rate limit exceeded - API key is valid but quota reached';
+      } else if (error.status >= 500) {
+        errorDetails.apiKeyStatus = 'valid';
+        errorDetails.message = 'OpenAI service temporarily unavailable';
+      }
+
+      res.status(error.status || 500).json(errorDetails);
+    }
+  });
+
   // Generate image (optional feature)
   app.post('/api/images', checkApiKey, async (req, res) => {
     try {
