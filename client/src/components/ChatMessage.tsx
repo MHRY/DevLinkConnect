@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Copy, Trash2 } from "lucide-react";
+import { TTSControls } from "./TTSControls";
 import type { ChatMessage as ChatMessageType } from "@/types/chat";
 
 interface ChatMessageProps {
@@ -9,13 +10,12 @@ interface ChatMessageProps {
 }
 
 export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
-  const formatCost = (microDollars?: number) => {
-    if (!microDollars) return null;
-    const dollars = microDollars / 1_000_000;
-    if (dollars < 0.01) {
-      return `≈$${dollars.toFixed(4)}`;
+  const formatCost = (costUSD?: number) => {
+    if (!costUSD) return null;
+    if (costUSD < 0.01) {
+      return `≈$${costUSD.toFixed(4)}`;
     }
-    return `$${dollars.toFixed(2)}`;
+    return `$${costUSD.toFixed(2)}`;
   };
 
   return (
@@ -32,20 +32,23 @@ export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
           <div className="whitespace-pre-wrap">{message.content}</div>
         </div>
 
-        {message.role === 'assistant' && (message.tokens || message.cost) && (
+        {message.role === 'assistant' && (message.tokens || message.cost_usd) && (
           <div className="flex items-center justify-between mt-3 pt-3 border-t border-gray-600">
             <div className="text-xs text-gray-400">
               {message.tokens && (
                 <>
                   <span data-testid={`text-tokens-${message.id}`}>{message.tokens} tokens</span>
-                  {message.cost && " • "}
+                  {message.cost_usd && " • "}
                 </>
               )}
-              {message.cost && (
-                <span data-testid={`text-cost-${message.id}`}>{formatCost(message.cost)}</span>
+              {message.cost_usd && (
+                <span data-testid={`text-cost-${message.id}`}>{formatCost(message.cost_usd)}</span>
               )}
             </div>
             <div className="opacity-0 group-hover:opacity-100 flex space-x-1">
+              {/* TTS Controls for assistant messages */}
+              <TTSControls text={message.content} messageId={message.id} />
+              
               <Button
                 size="sm"
                 variant="ghost"

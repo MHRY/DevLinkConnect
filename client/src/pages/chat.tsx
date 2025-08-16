@@ -12,8 +12,7 @@ import { SystemPromptEditor } from "@/components/SystemPromptEditor";
 import { useChat } from "@/hooks/useChat";
 import { useConversations } from "@/hooks/useConversations";
 import { useIsMobile } from "@/hooks/use-mobile";
-import type { Conversation } from "@/types/chat";
-import { AVAILABLE_MODELS } from "@/types/chat";
+import type { Conversation, ModelInfo } from "@/types/chat";
 import { cn } from "@/lib/utils";
 
 export default function ChatPage() {
@@ -22,6 +21,8 @@ export default function ChatPage() {
   const [temperature, setTemperature] = useState(0.7);
   const [systemPrompt, setSystemPrompt] = useState("You are a helpful assistant.");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(true);
   
   const isMobile = useIsMobile();
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -51,6 +52,44 @@ export default function ChatPage() {
     getTotalUsage,
   } = useConversations();
 
+  // Fetch available models
+  useEffect(() => {
+    const fetchModels = async () => {
+      try {
+        const response = await fetch('/api/capabilities/models');
+        if (response.ok) {
+          const data = await response.json();
+          setModels(data.models);
+          
+          // Set default model to first available chat model
+          const firstChatModel = data.models.find((m: ModelInfo) => m.available && m.supports_chat);
+          if (firstChatModel) {
+            setSelectedModel(firstChatModel.id);
+          }
+        }
+      } catch (error) {
+        console.error('Failed to fetch models:', error);
+        // Fallback to default models
+        setModels([
+          {
+            id: 'gpt-4o-mini',
+            name: 'GPT-4o Mini',
+            category: 'gpt4',
+            supports_chat: true,
+            supports_vision: true,
+            supports_tts: false,
+            available: true,
+            pricing: { input_cost_per_1m: 0.15, output_cost_per_1m: 0.60 }
+          }
+        ]);
+      } finally {
+        setIsLoadingModels(false);
+      }
+    };
+
+    fetchModels();
+  }, []);
+
   // Auto-scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -74,7 +113,7 @@ export default function ChatPage() {
     setActiveConversationId(conversation.id);
     setSelectedModel(conversation.model);
     setTemperature(conversation.temperature / 10); // Convert from stored format
-    setSystemPrompt(conversation.systemPrompt || "You are a helpful assistant.");
+    setSystemPrompt(conversation.system_prompt || "You are a helpful assistant.");
     loadConversation(conversation.messages || []);
     if (isMobile) setSidebarOpen(false);
   };
@@ -155,7 +194,7 @@ export default function ChatPage() {
             <div className="flex items-center space-x-4">
               {/* Model Selector */}
               <ModelSelector
-                models={AVAILABLE_MODELS}
+                models={models}
                 selectedModel={selectedModel}
                 onModelChange={setSelectedModel}
                 className="w-40"

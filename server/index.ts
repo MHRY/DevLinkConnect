@@ -1,10 +1,39 @@
 import express, { type Request, Response, NextFunction } from "express";
+import cookieParser from "cookie-parser";
+import compression from "compression";
 import { registerRoutes } from "./routes";
+import { registerAuthRoutes } from "./authRoutes";
 import { setupVite, serveStatic, log } from "./vite";
+import { initializeDatabase } from "./database";
+import { AuthService } from "./auth";
+
+// Load environment variables from .env file
+import dotenv from 'dotenv';
+dotenv.config();
 
 const app = express();
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+
+// Initialize database
+initializeDatabase();
+
+// Cleanup expired sessions every hour
+setInterval(() => {
+  AuthService.cleanupExpiredSessions();
+}, 60 * 60 * 1000);
+
+// Middleware
+app.use(cookieParser());
+app.use(express.json({ limit: "50mb" }));
+app.use(express.urlencoded({ extended: true }));
+
+// Compression for all routes except SSE
+app.use((req, res, next) => {
+  if (req.path === '/api/chat') {
+    next(); // Skip compression for SSE
+  } else {
+    compression()(req, res, next);
+  }
+});
 
 app.use((req, res, next) => {
   const start = Date.now();
@@ -37,6 +66,9 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Register auth routes
+  registerAuthRoutes(app);
+  
   const server = await registerRoutes(app);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
@@ -61,11 +93,25 @@ app.use((req, res, next) => {
   // this serves both the API and the client.
   // It is the only port that is not firewalled.
   const port = parseInt(process.env.PORT || '5000', 10);
-  server.listen({
-    port,
-    host: "0.0.0.0",
-    reusePort: true,
-  }, () => {
-    log(`serving on port ${port}`);
-  });
+  
+  // Try to bind to 0.0.0.0 first, fallback to localhost if not supported
+  const tryBind = (host: string) => {
+    server.listen({
+      port,
+      host,
+    }, () => {
+      log(`serving on port ${port} (${host})`);
+      log(`Database initialized: ${process.env.NODE_ENV === 'production' ? '/data/app.db' : 'data/app.db'}`);
+    }).on('error', (err: any) => {
+      if (err.code === 'ENOTSUP' && host === '0.0.0.0') {
+        log('0.0.0.0 not supported, trying localhost...');
+        tryBind('localhost');
+      } else {
+        log(`Failed to bind to ${host}:${port}: ${err.message}`);
+        process.exit(1);
+      }
+    });
+  };
+  
+  tryBind('0.0.0.0');
 })();

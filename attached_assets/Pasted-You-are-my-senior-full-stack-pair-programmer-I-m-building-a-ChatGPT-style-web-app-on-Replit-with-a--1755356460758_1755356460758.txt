@@ -1,0 +1,263 @@
+You are my senior full-stack pair-programmer. I’m building a ChatGPT-style web app on Replit with a Node/Express backend and React frontend (TypeScript). Apply the changes below end-to-end. Keep code clean, documented, and production-ready.
+
+Goals
+	1.	Fix streaming reply: I can send a message, but I don’t receive the streamed reply reliably.
+	2.	Theme/UI: Match ChatGPT’s look & feel (dark theme default) while keeping my previously specified extra features (model selector, token/cost badges, system prompt drawer, conversation history, Stop, etc.).
+	3.	Models dropdown: Fetch all available models from OpenAI and show them in a dropdown (filters + search), not just a hardcoded list.
+	4.	TTS: Add Text-to-Speech (generate audio from assistant replies) and a play/download button per message.
+	5.	Auth + per-user usage: Users must log in to use the app. Track per-user token usage and estimated cost; show it in a Usage panel.
+	6.	Keep API key server-side only. Never expose it to the client.
+
+⸻
+
+Stack & Conventions
+	•	Frontend: React + TypeScript, Vite (keep, unless Next.js makes something much simpler). TailwindCSS for styling.
+	•	Backend: Node.js + Express + TypeScript.
+	•	DB: SQLite (via better-sqlite3), file stored in /data/app.db.
+	•	OpenAI SDK: Official Node SDK. Use Responses API for streaming if available; otherwise use Chat Completions streaming.
+	•	Auth: Email + password (bcrypt), JWT cookies (httpOnly, secure in prod). Keep it simple.
+
+⸻
+
+1) Fix streaming (the “no reply” issue)
+
+Implement SSE correctly and wire cancellation.
+
+Server (/api/chat)
+	•	Set headers:
+Content-Type: text/event-stream, Cache-Control: no-cache, Connection: keep-alive.
+	•	Disable compression for this route (compression can buffer SSE).
+	•	Use AbortController; on req.on('close'|'aborted') call controller.abort(), clear heartbeats, and end the response.
+	•	Heartbeat every 15s: res.write(': ping\n\n').
+	•	Stream OpenAI deltas as
+
+event: token
+data: {"delta":"..."}
+
+and finish with
+
+event: done
+data: {"usage":{"prompt_tokens":X,"completion_tokens":Y,"total_tokens":Z}}
+
+	•	Treat aborts as info, not errors. Log "Client aborted stream".
+
+Client
+	•	Use AbortController per request.
+	•	Parse SSE frames line-by-line; render token deltas immediately.
+	•	“Stop” button calls abortController.abort() and updates UI state.
+	•	On done, persist usage for the conversation + user.
+
+Acceptance
+	•	I can send a prompt and see tokens stream in real time.
+	•	Pressing “Stop” halts generation within ~200ms and no stack traces appear.
+	•	Reloading mid-stream doesn’t throw unhandled server errors.
+
+⸻
+
+2) ChatGPT-style theme & layout
+	•	Default dark theme, typography similar to ChatGPT: spacious message bubbles, monospaced blocks for code with copy buttons.
+	•	Layout: Left sidebar (conversations list + New Chat), main chat pane, top bar with Model dropdown, Temperature slider, New Chat, token/cost badges.
+	•	Add a collapsible System Prompt editor above messages.
+	•	Message actions: copy, delete, play TTS (see section 4), and download audio.
+
+⸻
+
+3) Models dropdown (dynamic)
+	•	Add server endpoint /api/capabilities/models that calls OpenAI List Models (GET /v1/models) using the server key.
+	•	Map models into categories:
+	•	Reasoning: o1*, o3*
+	•	GPT-4o family: gpt-4o, gpt-4o-mini, etc.
+	•	Audio/TTS: tts-1, gpt-4o-audio-preview (if available)
+	•	Vision-capable: models that accept image inputs (e.g., gpt-4o*)
+	•	Images: gpt-image-1
+	•	Embeddings: text-embedding-*
+	•	On the client, fetch this list on load. Provide search + filters and default to gpt-4o-mini.
+	•	Grey out unavailable/unsupported models for chat; only selectable models should be chat/response-capable.
+	•	If a selected model becomes unavailable, show a toast and fallback to gpt-4o-mini.
+
+⸻
+
+4) Text-to-Speech (TTS)
+	•	Add server endpoint /api/tts:
+	•	Input: { text: string, voice?: string }
+	•	Use OpenAI TTS (tts-1) or audio-capable gpt-4o-audio-preview if present.
+	•	Output: audio (mp3 by default).
+	•	In the chat UI, each assistant message shows Play and Download buttons:
+	•	Clicking Play calls /api/tts?messageId=... or POST body with the text, streams/buffers audio, and plays in an <audio> element.
+	•	Download saves assistant-<timestamp>.mp3.
+	•	Add a small TTS settings popover (voice select if supported).
+
+⸻
+
+5) Auth + per-user usage tracking
+
+DB schema (SQLite)
+
+Create tables:
+users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+
+conversations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT,
+  system_prompt TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+
+messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL,          -- "user" | "assistant" | "system"
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(conversation_id) REFERENCES conversations(id)
+);
+
+usage_ledger (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER DEFAULT 0,
+  completion_tokens INTEGER DEFAULT 0,
+  total_tokens INTEGER DEFAULT 0,
+  cost_usd REAL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+
+Auth endpoints
+	•	POST /api/auth/register → {email, password}, hash with bcrypt.
+	•	POST /api/auth/login → issues httpOnly cookie (JWT) with session id.
+	•	POST /api/auth/logout → clears cookie.
+	•	Middleware to protect chat/tts/capabilities routes.
+
+Usage tracking
+	•	Maintain a pricing.ts map (input/output per 1M tokens) for key chat models; updateable.
+	•	After each chat completion, record a row in usage_ledger with tokens and estimated cost.
+	•	Add /api/usage/summary (current month totals by model and overall) for the logged-in user.
+	•	Usage panel in UI (top-right menu): shows by-model bars and monthly total; CSV export.
+
+⸻
+
+6) API contracts
+
+POST /api/chat  (SSE)
+
+Request:
+{
+  model: string,
+  messages: { role: "system"|"user"|"assistant"; content: string }[],
+  temperature?: number,   // default 0.7
+  stream?: boolean,       // default true
+  conversationId?: string // create if missing
+}
+
+SSE Stream:
+event: token
+data: {"delta":"..."}
+
+event: token
+data: {"delta":"..."}
+
+event: done
+data: {"usage":{"prompt_tokens":123,"completion_tokens":456,"total_tokens":579}, "conversationId":"..."}
+
+Errors:
+	•	400 invalid params, 401 unauthenticated, 429 rate-limited, 502/504 upstream.
+	•	If client aborts, log info and end quietly.
+
+GET /api/capabilities/models
+	•	Returns all models from OpenAI /v1/models, plus simple flags: { id, category, supports_chat, supports_vision, supports_tts }.
+
+POST /api/tts
+
+Request:
+{ text: string, voice?: string }
+
+Response:
+	•	audio/mpeg stream or a JSON { url } to a temporary file saved under /public/tts/<id>.mp3.
+
+GET /api/usage/summary
+	•	Returns user’s month-to-date aggregation grouped by model and overall totals.
+
+⸻
+
+7) Pricing & token logic
+	•	pricing.ts example defaults (editable in one place):
+	•	gpt-4o: input $2.50 / 1M, output $10 / 1M
+	•	gpt-4o-mini: input $0.15 / 1M, output $0.60 / 1M
+	•	o3-mini: input $1.10 / 1M, output $4.40 / 1M
+	•	If OpenAI returns usage, use it; otherwise estimate with @dqbd/tiktoken matched to the chosen model.
+	•	Show ≈ next to estimates in the UI.
+
+⸻
+
+8) Security & ops
+	•	Never expose OPENAI_API_KEY to the client. Read from server env only.
+	•	CORS: allow localhost/Replit preview in dev; restrict in prod.
+	•	Add .env.example and README notes.
+	•	Set server timeout to unlimited for SSE route if needed.
+	•	Turn off compression for /api/chat.
+	•	Validate inputs (length caps on message content, allowed models).
+
+⸻
+
+9) UX details
+	•	Model dropdown: searchable, grouped by category; show badges (Reasoning, Vision, TTS, Legacy).
+	•	System Prompt drawer: collapsible, per-conversation persistence.
+	•	Usage panel: chart + table; show current month date range; CSV export button.
+	•	TTS controls on assistant messages: Play/Stop, progress, Download.
+	•	Empty state with quick examples.
+	•	Mobile: safe-area insets, sticky input bar, keyboard handling.
+
+⸻
+
+10) Tests & acceptance
+	•	Unit test tokenCostService: usage present, usage absent (estimate), mixed models.
+	•	E2E happy path: register → login → new chat → stream works → Stop works → usage updates → TTS plays.
+	•	E2E abort path: start stream then stop; no server error log.
+	•	Models endpoint returns list and populates dropdown; unavailable models greyed out.
+
+⸻
+
+11) Config
+	•	Env:
+OPENAI_API_KEY=sk-...
+JWT_SECRET=yourlongrandomsecret
+PORT=3000
+
+	•	DB file at /data/app.db (ensure directory exists on Replit).
+	•	Add npm scripts: dev, build, start, migrate.
+	•	Provide a minimal SQL migration to create tables if not exist.
+
+⸻
+
+12) Nice-to-have (optional)
+	•	Vision input (image upload) to models that support it.
+	•	Image generation via gpt-image-1 with a tiny gallery.
+	•	Per-user soft/hard usage limits (configurable in .env) and warning banner.
+
+⸻
+
+Deliverables
+	•	Working app on Replit with the fixes and features above.
+	•	Clean, commented code with TypeScript types.
+	•	README explaining setup, environment, and limitations.
+	•	No API keys in client bundle.
+
+If something is ambiguous, make the safest production assumption and explain it in a short DECISIONS.md.

@@ -34,7 +34,7 @@ export function useChat() {
       id: `user-${Date.now()}`,
       role: 'user',
       content,
-      createdAt: new Date(),
+      created_at: Math.floor(Date.now() / 1000),
     };
 
     setMessages(prev => [...prev, userMessage]);
@@ -80,8 +80,8 @@ export function useChat() {
             role: 'assistant',
             content: fullContent,
             tokens: assistantTokens,
-            cost: assistantCost,
-            createdAt: new Date(),
+            cost_usd: assistantCost,
+            created_at: Math.floor(Date.now() / 1000),
           };
 
           setMessages(prev => [...prev, assistantMessage]);

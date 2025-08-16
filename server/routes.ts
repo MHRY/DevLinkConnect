@@ -1,37 +1,61 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage.js";
+import express from "express";
+import path from "path";
+import { authenticateRequest, type AuthRequest } from "./auth.js";
 import { OpenAIService } from "./services/openaiService.js";
-import { ConversationService } from "./services/conversationService.js";
 import { TokenCostService } from "./services/tokenCostService.js";
-import { chatRequestSchema, insertConversationSchema } from "@shared/schema";
+import { ModelsService } from "./modelsService.js";
+import { TTSService, type TTSRequest } from "./ttsService.js";
+import { queries, generateId, getCurrentTimestamp, getMonthRange } from "./database.js";
+import { calculateTokenCost, formatCost } from "./pricing.js";
 import { z } from "zod";
+
+const chatRequestSchema = z.object({
+  conversationId: z.string().optional(),
+  messages: z.array(z.object({
+    role: z.enum(["user", "assistant", "system"]),
+    content: z.string().max(32000), // Reasonable limit
+  })),
+  model: z.string().default("gpt-4o-mini"),
+  temperature: z.number().min(0).max(2).default(0.7),
+  systemPrompt: z.string().optional(),
+  stream: z.boolean().default(true),
+});
+
+const conversationSchema = z.object({
+  title: z.string().max(255),
+  systemPrompt: z.string().max(8000).optional(),
+  model: z.string().default("gpt-4o-mini"),
+  temperature: z.number().min(0).max(2).default(0.7),
+});
+
+const ttsRequestSchema = z.object({
+  text: z.string().min(1).max(4096),
+  voice: z.enum(['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']).optional(),
+  model: z.enum(['tts-1', 'tts-1-hd']).optional(),
+});
 
 export async function registerRoutes(app: Express): Promise<Server> {
   
+  // Serve TTS files
+  app.use('/tts', express.static(path.join(process.cwd(), 'public', 'tts')));
+  
   // Middleware to check API key
   const checkApiKey = (req: any, res: any, next: any) => {
-    const apiKey = process.env.OPENAI_API_KEY || process.env.OPENAI_API_KEY_ENV_VAR;
-    
-    if (!apiKey) {
+    if (!process.env.OPENAI_API_KEY) {
       console.error('OpenAI API key not configured');
       return res.status(401).json({ error: "OpenAI API key not configured" });
     }
-    
-    if (!apiKey.startsWith('sk-')) {
-      console.error('Invalid OpenAI API key format');
-      return res.status(401).json({ error: "Invalid OpenAI API key format" });
-    }
-    
-    console.log('API key configured correctly');
     next();
   };
 
-  // Chat streaming endpoint
-  app.post('/api/chat', checkApiKey, async (req, res) => {
+  // Chat streaming endpoint (requires authentication)
+  app.post('/api/chat', authenticateRequest, checkApiKey, async (req: AuthRequest, res) => {
     try {
       const body = chatRequestSchema.parse(req.body);
       const { conversationId, messages, model, temperature, systemPrompt, stream } = body;
+      const userId = req.user!.id;
 
       // Prepare messages for OpenAI
       const openaiMessages: Array<{ role: "user" | "assistant" | "system"; content: string }> = [];
@@ -49,10 +73,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.setHeader('Connection', 'keep-alive');
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
+        
+        // Send initial connection confirmation
+        res.write(': connected\n\n');
 
         // Handle client disconnect
         const abortController = new AbortController();
+        let heartbeatInterval: NodeJS.Timeout;
+        
+        // Set up heartbeat every 15 seconds
+        heartbeatInterval = setInterval(() => {
+          if (!res.destroyed) {
+            res.write(': heartbeat\n\n');
+          }
+        }, 15000);
+        
         req.on('close', () => {
+          clearInterval(heartbeatInterval);
+          abortController.abort();
+        });
+        
+        req.on('aborted', () => {
+          clearInterval(heartbeatInterval);
           abortController.abort();
         });
 
@@ -67,97 +110,103 @@ export async function registerRoutes(app: Express): Promise<Server> {
           let fullContent = '';
           let completionTokens = 0;
 
-          try {
-            for await (const chunk of streamResponse.stream) {
-              // Check if connection is still active
-              if (req.destroyed || res.destroyed) {
-                console.log('Client disconnected, stopping stream');
-                abortController.abort();
-                break;
+          for await (const chunk of streamResponse.stream) {
+            if (chunk.type === 'token') {
+              fullContent += chunk.content;
+              res.write(`event: token\ndata: ${JSON.stringify({ delta: chunk.content })}\n\n`);
+            } else if (chunk.type === 'done') {
+              // Estimate completion tokens if not provided
+              if (!chunk.usage?.completion_tokens) {
+                completionTokens = TokenCostService.estimateTokens(fullContent);
+              } else {
+                completionTokens = chunk.usage.completion_tokens;
               }
 
-              if (chunk.type === 'token') {
-                fullContent += chunk.content;
-                res.write(`data: ${JSON.stringify({ delta: chunk.content })}\n\n`);
-                res.flush?.(); // Ensure data is sent immediately
-              } else if (chunk.type === 'done') {
-                // Estimate completion tokens if not provided
-                if (!chunk.usage?.completion_tokens) {
-                  completionTokens = TokenCostService.estimateTokens(fullContent);
-                } else {
-                  completionTokens = chunk.usage.completion_tokens;
-                }
+              const promptTokens = chunk.usage?.prompt_tokens || TokenCostService.estimateMessageTokens(openaiMessages);
+              const totalTokens = promptTokens + completionTokens;
 
-                const promptTokens = chunk.usage?.prompt_tokens || TokenCostService.estimateMessageTokens(openaiMessages);
-                const totalTokens = promptTokens + completionTokens;
+              // Calculate costs
+              const promptCost = TokenCostService.calculateCostInMicroDollars(promptTokens, model, false);
+              const completionCost = TokenCostService.calculateCostInMicroDollars(completionTokens, model, true);
 
-                // Calculate costs
-                const promptCost = TokenCostService.calculateCostInMicroDollars(promptTokens, model, false);
-                const completionCost = TokenCostService.calculateCostInMicroDollars(completionTokens, model, true);
-
-                res.write(`data: ${JSON.stringify({
-                  usage: {
-                    prompt_tokens: promptTokens,
-                    completion_tokens: completionTokens,
-                    total_tokens: totalTokens,
-                    prompt_cost: promptCost,
-                    completion_cost: completionCost,
-                    total_cost: promptCost + completionCost,
-                  }
-                })}\n\n`);
-
-                // Save messages to conversation if conversationId provided
-                if (conversationId && fullContent.trim()) {
-                  try {
-                    await ConversationService.addMessage({
-                      conversationId,
-                      role: "user",
-                      content: messages[messages.length - 1].content,
-                      tokens: promptTokens,
-                      cost: promptCost,
-                    });
-
-                    await ConversationService.addMessage({
-                      conversationId,
-                      role: "assistant",
-                      content: fullContent,
-                      tokens: completionTokens,
-                      cost: completionCost,
-                    });
-                  } catch (dbError) {
-                    console.error('Error saving messages to conversation:', dbError);
-                  }
-                }
-
-                res.write(`data: [DONE]\n\n`);
-                res.end();
-                return;
-              } else if (chunk.type === 'aborted') {
-                console.log('Stream aborted');
-                res.write(`data: ${JSON.stringify({ error: 'Stream aborted' })}\n\n`);
-                res.end();
-                return;
+              // Save messages and usage to database
+              let finalConversationId = conversationId;
+              
+              if (!finalConversationId && fullContent.trim()) {
+                // Create new conversation
+                const conversationTitle = messages[messages.length - 1].content.slice(0, 50);
+                finalConversationId = generateId();
+                const now = getCurrentTimestamp();
+                
+                queries.createConversation.run(
+                  finalConversationId, userId, conversationTitle, systemPrompt || 'You are a helpful assistant.',
+                  model, Math.round(temperature * 10), now, now
+                );
               }
-            }
-          } catch (streamError) {
-            console.error('Stream processing error:', streamError);
-            if (!res.destroyed) {
-              res.write(`data: ${JSON.stringify({ error: streamError.message })}\n\n`);
+              
+              if (finalConversationId && fullContent.trim()) {
+                const now = getCurrentTimestamp();
+                
+                // Save user message
+                queries.createMessage.run(
+                  generateId(), finalConversationId, 'user',
+                  messages[messages.length - 1].content, promptTokens,
+                  promptCost / 1_000_000, now
+                );
+                
+                // Save assistant message
+                queries.createMessage.run(
+                  generateId(), finalConversationId, 'assistant',
+                  fullContent, completionTokens,
+                  completionCost / 1_000_000, now
+                );
+                
+                // Record usage
+                queries.createUsageEntry.run(
+                  generateId(), userId, model, promptTokens,
+                  completionTokens, totalTokens,
+                  (promptCost + completionCost) / 1_000_000, now
+                );
+                
+                // Update conversation timestamp
+                queries.updateConversation.run(
+                  null, null, null, null, now, finalConversationId, userId
+                );
+              }
+              
+              res.write(`event: done\ndata: ${JSON.stringify({
+                usage: {
+                  prompt_tokens: promptTokens,
+                  completion_tokens: completionTokens,
+                  total_tokens: totalTokens,
+                  prompt_cost: promptCost,
+                  completion_cost: completionCost,
+                  total_cost: promptCost + completionCost,
+                },
+                conversationId: finalConversationId
+              })}\n\n`);
+
+              clearInterval(heartbeatInterval);
               res.end();
+              return;
+            } else if (chunk.type === 'aborted') {
+              clearInterval(heartbeatInterval);
+              res.write(`event: aborted\\ndata: {}\\n\\n`);
+              res.end();
+              return;
             }
           }
         } catch (error: any) {
+          clearInterval(heartbeatInterval);
+          
           if (error.name === 'AbortError' || error.constructor.name === 'APIUserAbortError') {
             console.info('Stream aborted by client');
-            if (!res.destroyed) {
-              res.end();
-            }
+            res.write(`event: aborted\ndata: {}\n\n`);
+            res.end();
           } else {
             console.error('Streaming error:', error);
-            if (!res.destroyed) {
-              res.write(`data: ${JSON.stringify({ error: error.message })}\n\n`);
-              res.end();
-            }
+            res.write(`event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`);
+            res.end();
           }
         }
       } else {
@@ -173,10 +222,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get all conversations
-  app.get('/api/conversations', async (req, res) => {
+  // Get all conversations for user
+  app.get('/api/conversations', authenticateRequest, async (req: AuthRequest, res) => {
     try {
-      const conversations = await ConversationService.getAllConversations();
+      const conversations = queries.getConversationsByUserId.all(req.user!.id);
       res.json(conversations);
     } catch (error: any) {
       console.error('Get conversations error:', error);
@@ -185,10 +234,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create new conversation
-  app.post('/api/conversations', async (req, res) => {
+  app.post('/api/conversations', authenticateRequest, async (req: AuthRequest, res) => {
     try {
-      const data = insertConversationSchema.parse(req.body);
-      const conversation = await ConversationService.createConversation(data);
+      const data = conversationSchema.parse(req.body);
+      const conversationId = generateId();
+      const now = getCurrentTimestamp();
+      
+      queries.createConversation.run(
+        conversationId, req.user!.id, data.title,
+        data.systemPrompt || 'You are a helpful assistant.',
+        data.model, Math.round(data.temperature * 10), now, now
+      );
+      
+      const conversation = queries.getConversationById.get(conversationId, req.user!.id);
       res.status(201).json(conversation);
     } catch (error: any) {
       console.error('Create conversation error:', error);
@@ -200,16 +258,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get conversation with messages
-  app.get('/api/conversations/:id', async (req, res) => {
+  app.get('/api/conversations/:id', authenticateRequest, async (req: AuthRequest, res) => {
     try {
       const { id } = req.params;
-      const conversation = await ConversationService.getConversation(id);
+      const conversation = queries.getConversationById.get(id, req.user!.id);
       
       if (!conversation) {
         return res.status(404).json({ error: "Conversation not found" });
       }
 
-      const messages = await ConversationService.getMessages(id);
+      const messages = queries.getMessagesByConversationId.all(id);
       res.json({ ...conversation, messages });
     } catch (error: any) {
       console.error('Get conversation error:', error);
@@ -218,16 +276,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Update conversation
-  app.patch('/api/conversations/:id', async (req, res) => {
+  app.patch('/api/conversations/:id', authenticateRequest, async (req: AuthRequest, res) => {
     try {
       const { id } = req.params;
-      const updates = insertConversationSchema.partial().parse(req.body);
-      const conversation = await ConversationService.updateConversation(id, updates);
+      const updates = conversationSchema.partial().parse(req.body);
+      const now = getCurrentTimestamp();
       
-      if (!conversation) {
+      const result = queries.updateConversation.run(
+        updates.title, updates.systemPrompt, updates.model,
+        updates.temperature ? Math.round(updates.temperature * 10) : null,
+        now, id, req.user!.id
+      );
+      
+      if (result.changes === 0) {
         return res.status(404).json({ error: "Conversation not found" });
       }
 
+      const conversation = queries.getConversationById.get(id, req.user!.id);
       res.json(conversation);
     } catch (error: any) {
       console.error('Update conversation error:', error);
@@ -239,12 +304,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Delete conversation
-  app.delete('/api/conversations/:id', async (req, res) => {
+  app.delete('/api/conversations/:id', authenticateRequest, async (req: AuthRequest, res) => {
     try {
       const { id } = req.params;
-      const deleted = await ConversationService.deleteConversation(id);
+      const result = queries.deleteConversation.run(id, req.user!.id);
       
-      if (!deleted) {
+      if (result.changes === 0) {
         return res.status(404).json({ error: "Conversation not found" });
       }
 
@@ -256,12 +321,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Delete message
-  app.delete('/api/messages/:id', async (req, res) => {
+  app.delete('/api/messages/:id', authenticateRequest, async (req: AuthRequest, res) => {
     try {
       const { id } = req.params;
-      const deleted = await ConversationService.deleteMessage(id);
+      const result = queries.deleteMessage.run(id);
       
-      if (!deleted) {
+      if (result.changes === 0) {
         return res.status(404).json({ error: "Message not found" });
       }
 
@@ -272,102 +337,96 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Check model availability
-  app.get('/api/models/check/:model', checkApiKey, async (req, res) => {
+  // Get available models with capabilities
+  app.get('/api/capabilities/models', checkApiKey, async (req, res) => {
     try {
-      const { model } = req.params;
-      const available = await OpenAIService.checkModelAvailability(model);
-      res.json({ model, available });
+      const models = await ModelsService.getAvailableModels();
+      res.json({ models });
     } catch (error: any) {
-      console.error('Model check error:', error);
+      console.error('Models fetch error:', error);
       res.status(500).json({ error: error.message });
     }
   });
 
-  // Test OpenAI API connection
-  app.get('/api/test-openai', checkApiKey, async (req, res) => {
+  // Generate TTS audio
+  app.post('/api/tts', authenticateRequest, checkApiKey, async (req: AuthRequest, res) => {
     try {
-      console.log('Testing OpenAI API connection...');
+      const ttsRequest = ttsRequestSchema.parse(req.body);
+      const result = await TTSService.generateSpeech(ttsRequest);
       
-      // Test with a simple non-streaming request first
-      const testMessages = [
-        { role: "user" as const, content: "Say 'Hello, OpenAI API is working!' and nothing else." }
-      ];
-
-      const streamResponse = await OpenAIService.streamChat({
-        messages: testMessages,
-        model: 'gpt-4o-mini',
-        temperature: 0.1,
-      });
-
-      let responseContent = '';
-      let tokenCount = 0;
-
-      for await (const chunk of streamResponse.stream) {
-        if (chunk.type === 'token' && chunk.content) {
-          responseContent += chunk.content;
-        } else if (chunk.type === 'done') {
-          tokenCount = chunk.usage?.total_tokens || 0;
-          break;
-        } else if (chunk.type === 'error') {
-          throw new Error(chunk.error);
-        }
-      }
-
-      console.log('OpenAI API test successful:', { responseContent, tokenCount });
-
-      res.json({
-        success: true,
-        message: 'OpenAI API is working correctly',
-        testResponse: responseContent,
-        tokens: tokenCount,
-        apiKeyStatus: 'valid',
-        model: 'gpt-4o-mini'
-      });
-
-    } catch (error: any) {
-      console.error('OpenAI API test failed:', error);
+      // Record TTS usage
+      const cost = TTSService.estimateCost(ttsRequest.text, ttsRequest.model || 'tts-1');
+      const now = getCurrentTimestamp();
       
-      let errorDetails = {
-        success: false,
-        message: 'OpenAI API test failed',
-        error: error.message,
-        apiKeyStatus: 'unknown'
-      };
-
-      // Provide more specific error information
-      if (error.status === 401) {
-        errorDetails.apiKeyStatus = 'invalid';
-        errorDetails.message = 'Invalid OpenAI API key';
-      } else if (error.status === 429) {
-        errorDetails.apiKeyStatus = 'valid';
-        errorDetails.message = 'Rate limit exceeded - API key is valid but quota reached';
-      } else if (error.status >= 500) {
-        errorDetails.apiKeyStatus = 'valid';
-        errorDetails.message = 'OpenAI service temporarily unavailable';
-      }
-
-      res.status(error.status || 500).json(errorDetails);
-    }
-  });
-
-  // Generate image (optional feature)
-  app.post('/api/images', checkApiKey, async (req, res) => {
-    try {
-      const { prompt, size = "1024x1024" } = req.body;
+      queries.createUsageEntry.run(
+        generateId(), req.user!.id, ttsRequest.model || 'tts-1',
+        ttsRequest.text.length, 0, ttsRequest.text.length,
+        cost, now
+      );
       
-      if (!prompt) {
-        return res.status(400).json({ error: "Prompt is required" });
-      }
-
-      const result = await OpenAIService.generateImage(prompt, size as any);
       res.json(result);
     } catch (error: any) {
-      console.error('Image generation error:', error);
+      console.error('TTS error:', error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: "Invalid request data", details: error.errors });
+      }
+      res.status(500).json({ error: error.message });
+    }
+  });
+  
+  // Get TTS voices
+  app.get('/api/tts/voices', (req, res) => {
+    res.json({ voices: TTSService.getAvailableVoices() });
+  });
+  
+  // Preview TTS voice
+  app.post('/api/tts/preview/:voice', authenticateRequest, checkApiKey, async (req: AuthRequest, res) => {
+    try {
+      const { voice } = req.params as { voice: any };
+      const result = await TTSService.previewVoice(voice);
+      res.json(result);
+    } catch (error: any) {
+      console.error('TTS preview error:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+  
+  // Get user usage summary
+  app.get('/api/usage/summary', authenticateRequest, async (req: AuthRequest, res) => {
+    try {
+      const { start, end } = getMonthRange();
+      const userId = req.user!.id;
+      
+      const byModel = queries.getUserUsageSummary.all(userId, start, end);
+      const total = queries.getUserUsageTotal.get(userId, start, end);
+      
+      res.json({
+        period: {
+          start: start * 1000, // Convert to milliseconds
+          end: end * 1000,
+        },
+        byModel,
+        total,
+        formatted: {
+          totalCost: formatCost(total.total_cost_usd || 0),
+          totalTokens: (total.total_tokens || 0).toLocaleString(),
+        }
+      });
+    } catch (error: any) {
+      console.error('Usage summary error:', error);
       res.status(500).json({ error: error.message });
     }
   });
 
+  // Health check endpoint
+  app.get('/api/health', (req, res) => {
+    res.json({ 
+      status: 'ok', 
+      timestamp: new Date().toISOString(),
+      uptime: process.uptime()
+    });
+  });
+  
   const httpServer = createServer(app);
   return httpServer;
 }
