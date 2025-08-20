@@ -16,6 +16,7 @@ interface SidebarProps {
   totalTokens: number;
   totalCost: string;
   className?: string;
+  isDarkTheme?: boolean;
 }
 
 export function Sidebar({
@@ -28,6 +29,7 @@ export function Sidebar({
   totalTokens,
   totalCost,
   className,
+  isDarkTheme = false,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -60,12 +62,19 @@ export function Sidebar({
   };
 
   return (
-    <div className={cn("w-80 chat-sidebar flex flex-col", className)}>
+    <div className={cn(
+      "w-80 chat-sidebar flex flex-col transition-colors duration-200",
+      isDarkTheme ? "bg-gray-900 border-gray-700" : "bg-gray-50 border-gray-200",
+      className
+    )}>
       {/* Header */}
-      <div className="p-4 border-b border-gray-700">
+      <div className={cn(
+        "p-4 border-b transition-colors duration-200",
+        isDarkTheme ? "border-gray-700" : "border-gray-200"
+      )}>
         <Button 
           onClick={onNewConversation}
-          className="w-full bg-gray-600 hover:bg-gray-500 text-white transition-colors duration-200"
+          className="w-full bg-orange-600 hover:bg-orange-500 text-white transition-colors duration-200"
           data-testid="button-new-chat"
         >
           <Plus className="w-4 h-4 mr-2" />
@@ -82,8 +91,8 @@ export function Sidebar({
               className={cn(
                 "group rounded-lg p-3 cursor-pointer transition-colors duration-200",
                 activeConversationId === conversation.id
-                  ? "bg-gray-600 hover:bg-gray-500"
-                  : "hover:bg-gray-700"
+                  ? "bg-orange-600/10 border border-orange-300/30"
+                  : isDarkTheme ? "hover:bg-gray-800" : "hover:bg-gray-100"
               )}
               onClick={() => onConversationSelect(conversation)}
               data-testid={`conversation-item-${conversation.id}`}
@@ -99,16 +108,27 @@ export function Sidebar({
                         if (e.key === "Escape") cancelRename();
                       }}
                       onBlur={saveRename}
-                      className="h-6 text-sm bg-gray-800 border-gray-600"
+                      className={cn(
+                        "h-6 text-sm transition-colors duration-200 focus:border-orange-500 focus:ring-orange-500",
+                        isDarkTheme 
+                          ? "bg-gray-800 border-gray-600 text-white" 
+                          : "bg-white border-gray-300 text-gray-900"
+                      )}
                       autoFocus
                       data-testid={`input-rename-${conversation.id}`}
                     />
                   ) : (
-                    <div className="font-medium text-sm truncate text-gray-300">
+                    <div className={cn(
+                      "font-medium text-sm truncate transition-colors duration-200",
+                      isDarkTheme ? "text-gray-300" : "text-gray-900"
+                    )}>
                       {conversation.title}
                     </div>
                   )}
-                  <div className="text-xs text-gray-500 mt-1 truncate">
+                  <div className={cn(
+                    "text-xs mt-1 truncate transition-colors duration-200",
+                    isDarkTheme ? "text-gray-500" : "text-gray-500"
+                  )}>
                     {getLastMessage(conversation)}
                   </div>
                 </div>
@@ -118,7 +138,10 @@ export function Sidebar({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="p-1 h-6 w-6 hover:bg-gray-600"
+                      className={cn(
+                        "p-1 h-6 w-6 transition-colors duration-200",
+                        isDarkTheme ? "hover:bg-gray-700" : "hover:bg-gray-200"
+                      )}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleRename(conversation);
@@ -130,7 +153,10 @@ export function Sidebar({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="p-1 h-6 w-6 hover:bg-gray-600"
+                      className={cn(
+                        "p-1 h-6 w-6 transition-colors duration-200",
+                        isDarkTheme ? "hover:bg-gray-700" : "hover:bg-gray-200"
+                      )}
                       onClick={(e) => {
                         e.stopPropagation();
                         onDeleteConversation(conversation.id);
@@ -148,15 +174,21 @@ export function Sidebar({
       </ScrollArea>
 
       {/* Footer */}
-      <div className="p-4 border-t border-gray-700">
-        <div className="text-xs text-gray-400 text-center">
+      <div className={cn(
+        "p-4 border-t transition-colors duration-200",
+        isDarkTheme ? "border-gray-700" : "border-gray-200"
+      )}>
+        <div className={cn(
+          "text-xs text-center transition-colors duration-200",
+          isDarkTheme ? "text-gray-400" : "text-gray-500"
+        )}>
           <div className="mb-2">
-            <span className="font-medium text-green-400" data-testid="text-total-tokens">
+            <span className="font-medium text-orange-600" data-testid="text-total-tokens">
               {totalTokens.toLocaleString()}
             </span> tokens used
           </div>
           <div>
-            Estimated cost: <span className="font-medium text-blue-400" data-testid="text-total-cost">
+            Estimated cost: <span className="font-medium text-orange-600" data-testid="text-total-cost">
               {totalCost}
             </span>
           </div>

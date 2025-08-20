@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Send, Square } from "lucide-react";
+import { Send, Square, Paperclip, Mic } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 interface ChatInputProps {
   onSendMessage: (message: string) => void;
@@ -9,6 +10,7 @@ interface ChatInputProps {
   isStreaming: boolean;
   disabled?: boolean;
   placeholder?: string;
+  isDarkTheme?: boolean;
 }
 
 export function ChatInput({
@@ -17,6 +19,7 @@ export function ChatInput({
   isStreaming,
   disabled = false,
   placeholder = "Type your message... (Shift+Enter for new line)",
+  isDarkTheme = false,
 }: ChatInputProps) {
   const [message, setMessage] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -52,8 +55,11 @@ export function ChatInput({
   const estimatedTokens = Math.ceil(message.length / 4);
 
   return (
-    <div className="border-t border-gray-700 p-4">
-      <div className="max-w-4xl mx-auto">
+    <div className={cn(
+      "border-t transition-colors duration-200",
+      isDarkTheme ? "border-gray-700 bg-gray-900" : "border-gray-200 bg-white"
+    )}>
+      <div className="max-w-4xl mx-auto p-6">
         <div className="relative">
           <Textarea
             ref={textareaRef}
@@ -62,34 +68,90 @@ export function ChatInput({
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             disabled={disabled}
-            className="w-full bg-gray-800 border-gray-600 text-white resize-none focus:ring-blue-500 focus:border-blue-500 pr-12 py-3 max-h-32 auto-resize"
+            className={cn(
+              "w-full resize-none focus:ring-orange-500 focus:border-orange-500 pr-24 py-4 max-h-32 auto-resize transition-colors duration-200 text-base",
+              isDarkTheme 
+                ? "bg-gray-800 border-gray-600 text-white placeholder-gray-400" 
+                : "bg-white border-gray-300 text-gray-900 placeholder-gray-500"
+            )}
             rows={1}
             data-testid="textarea-message-input"
           />
           
-          {isStreaming ? (
+          {/* Action Buttons */}
+          <div className="absolute right-2 bottom-2 flex items-center space-x-2">
+            {/* Attachment Button */}
             <Button
-              onClick={onStopGeneration}
-              className="absolute right-2 bottom-2 bg-red-600 hover:bg-red-700 text-white p-2 transition-colors duration-200"
-              data-testid="button-stop-generation"
+              variant="ghost"
+              size="sm"
+              className={cn(
+                "p-2 h-8 w-8 transition-colors duration-200",
+                isDarkTheme 
+                  ? "text-gray-400 hover:text-gray-300 hover:bg-gray-700" 
+                  : "text-gray-500 hover:text-gray-700 hover:bg-gray-100"
+              )}
+              title="Attach file"
             >
-              <Square className="w-4 h-4" />
+              <Paperclip className="w-4 h-4" />
             </Button>
-          ) : (
+            
+            {/* Voice Button */}
             <Button
-              onClick={handleSubmit}
-              disabled={!message.trim() || disabled}
-              className="absolute right-2 bottom-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 disabled:cursor-not-allowed text-white p-2 transition-colors duration-200"
-              data-testid="button-send-message"
+              variant="ghost"
+              size="sm"
+              className={cn(
+                "p-2 h-8 w-8 transition-colors duration-200",
+                isDarkTheme 
+                  ? "text-gray-400 hover:text-gray-300 hover:bg-gray-700" 
+                  : "text-gray-500 hover:text-gray-700 hover:bg-gray-100"
+              )}
+              title="Voice message"
             >
-              <Send className="w-4 h-4" />
+              <Mic className="w-4 h-4" />
             </Button>
-          )}
+            
+            {/* Send/Stop Button */}
+            {isStreaming ? (
+              <Button
+                onClick={onStopGeneration}
+                className="bg-red-600 hover:bg-red-700 text-white p-2 h-8 w-8 transition-colors duration-200"
+                data-testid="button-stop-generation"
+                title="Stop generating"
+              >
+                <Square className="w-4 h-4" />
+              </Button>
+            ) : (
+              <Button
+                onClick={handleSubmit}
+                disabled={!message.trim() || disabled}
+                className={cn(
+                  "p-2 h-8 w-8 transition-colors duration-200",
+                  message.trim() && !disabled
+                    ? "bg-orange-600 hover:bg-orange-700 text-white"
+                    : isDarkTheme
+                      ? "bg-gray-700 text-gray-500 cursor-not-allowed"
+                      : "bg-gray-200 text-gray-400 cursor-not-allowed"
+                )}
+                data-testid="button-send-message"
+                title="Send message"
+              >
+                <Send className="w-4 h-4" />
+              </Button>
+            )}
+          </div>
         </div>
         
-        <div className="flex items-center justify-between mt-2 text-xs text-gray-400">
-          <div>Press Shift+Enter for new line, Enter to send</div>
-          <div data-testid="text-token-estimate">~{estimatedTokens} tokens</div>
+        {/* Help Text and Token Estimate */}
+        <div className={cn(
+          "flex items-center justify-between mt-3 text-sm transition-colors duration-200",
+          isDarkTheme ? "text-gray-400" : "text-gray-500"
+        )}>
+          <div className="flex items-center space-x-4">
+            <span>Press Shift+Enter for new line, Enter to send</span>
+          </div>
+          <div className="flex items-center space-x-4">
+            <span data-testid="text-token-estimate">~{estimatedTokens} tokens</span>
+          </div>
         </div>
       </div>
     </div>

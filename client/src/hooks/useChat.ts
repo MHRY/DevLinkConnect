@@ -24,16 +24,16 @@ export function useChat() {
     content: string,
     conversationId: string,
     model: string,
-    temperature: number,
-    systemPrompt?: string
+    temperature: number
   ) => {
     if (isStreaming) return;
 
-    // Add user message
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
       content,
+      tokens: 0, // Will be calculated by backend
+      cost_usd: 0, // Will be calculated by backend
       created_at: Math.floor(Date.now() / 1000),
     };
 
@@ -41,26 +41,21 @@ export function useChat() {
     setIsStreaming(true);
     setStreamingContent("");
 
-    // Prepare messages for API
-    const apiMessages = [...messages, userMessage].map(msg => ({
-      role: msg.role,
-      content: msg.content,
-    }));
-
-    // Create abort controller
-    abortControllerRef.current = new AbortController();
-
     try {
-      let fullContent = '';
+      let fullContent = "";
       let assistantTokens = 0;
       let assistantCost = 0;
 
-      await ChatApi.streamChat({
+      const apiMessages = messages.map(msg => ({
+        role: msg.role,
+        content: msg.content,
+      }));
+
+      await ChatApi.sendMessage({
         conversationId,
         messages: apiMessages,
         model,
         temperature,
-        systemPrompt,
         stream: true,
       }, (chunk: StreamChunk) => {
         console.log('Received chunk:', chunk); // Debug logging

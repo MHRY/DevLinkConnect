@@ -2,14 +2,16 @@ import { Button } from "@/components/ui/button";
 import { Copy, Trash2 } from "lucide-react";
 import { TTSControls } from "./TTSControls";
 import type { ChatMessage as ChatMessageType } from "@/types/chat";
+import { cn } from "@/lib/utils";
 
 interface ChatMessageProps {
   message: ChatMessageType;
   onCopy: (content: string) => void;
   onDelete: (id: string) => void;
+  isDarkTheme?: boolean;
 }
 
-export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
+export function ChatMessage({ message, onCopy, onDelete, isDarkTheme = false }: ChatMessageProps) {
   const formatCost = (costUSD?: number) => {
     if (!costUSD) return null;
     if (costUSD < 0.01) {
@@ -33,8 +35,14 @@ export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
         </div>
 
         {message.role === 'assistant' && (message.tokens || message.cost_usd) && (
-          <div className="flex items-center justify-between mt-3 pt-3 border-t border-gray-600">
-            <div className="text-xs text-gray-400">
+          <div className={cn(
+            "flex items-center justify-between mt-3 pt-3 border-t transition-colors duration-200",
+            isDarkTheme ? "border-gray-600" : "border-gray-200"
+          )}>
+            <div className={cn(
+              "text-xs transition-colors duration-200",
+              isDarkTheme ? "text-gray-400" : "text-gray-500"
+            )}>
               {message.tokens && (
                 <>
                   <span data-testid={`text-tokens-${message.id}`}>{message.tokens} tokens</span>
@@ -52,7 +60,10 @@ export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
               <Button
                 size="sm"
                 variant="ghost"
-                className="p-1 h-6 w-6 hover:bg-gray-600"
+                className={cn(
+                  "p-1 h-6 w-6 transition-colors duration-200",
+                  isDarkTheme ? "hover:bg-gray-600" : "hover:bg-gray-200"
+                )}
                 onClick={() => onCopy(message.content)}
                 data-testid={`button-copy-${message.id}`}
               >
@@ -61,7 +72,10 @@ export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
               <Button
                 size="sm"
                 variant="ghost"
-                className="p-1 h-6 w-6 hover:bg-gray-600"
+                className={cn(
+                  "p-1 h-6 w-6 transition-colors duration-200",
+                  isDarkTheme ? "hover:bg-gray-600" : "hover:bg-gray-200"
+                )}
                 onClick={() => onDelete(message.id)}
                 data-testid={`button-delete-message-${message.id}`}
               >
@@ -76,7 +90,10 @@ export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
             <Button
               size="sm"
               variant="ghost"
-              className="p-1 h-6 w-6 hover:bg-blue-600"
+              className={cn(
+                "p-1 h-6 w-6 transition-colors duration-200",
+                isDarkTheme ? "hover:bg-orange-500/20" : "hover:bg-orange-100"
+              )}
               onClick={() => onCopy(message.content)}
               data-testid={`button-copy-${message.id}`}
             >
@@ -85,7 +102,10 @@ export function ChatMessage({ message, onCopy, onDelete }: ChatMessageProps) {
             <Button
               size="sm"
               variant="ghost"
-              className="p-1 h-6 w-6 hover:bg-blue-600"
+              className={cn(
+                "p-1 h-6 w-6 transition-colors duration-200",
+                isDarkTheme ? "hover:bg-orange-500/20" : "hover:bg-orange-100"
+              )}
               onClick={() => onDelete(message.id)}
               data-testid={`button-delete-message-${message.id}`}
             >

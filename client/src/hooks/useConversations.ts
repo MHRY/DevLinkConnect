@@ -46,12 +46,13 @@ export function useConversations() {
   const createConversation = useCallback((title: string, model: string = "gpt-4o-mini", temperature: number = 0.7) => {
     const newConversation: Conversation = {
       id: `conv-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+      user_id: "local", // Local storage conversations
       title,
-      systemPrompt: "You are a helpful assistant.",
+      system_prompt: "You are a helpful assistant.",
       model,
       temperature: Math.round(temperature * 10), // Store as 0-20
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      created_at: Date.now(),
+      updated_at: Date.now(),
       messages: [],
     };
 
@@ -69,7 +70,7 @@ export function useConversations() {
     setConversations(prev => {
       const updated = prev.map(conv => 
         conv.id === id 
-          ? { ...conv, ...updates, updatedAt: new Date() }
+          ? { ...conv, ...updates, updated_at: Date.now() }
           : conv
       );
       saveConversations(updated);
@@ -119,12 +120,22 @@ export function useConversations() {
     conversations.forEach(conv => {
       conv.messages?.forEach(msg => {
         totalTokens += msg.tokens || 0;
-        totalCost += msg.cost || 0;
+        totalCost += msg.cost_usd || 0;
       });
     });
 
     return { totalTokens, totalCost };
   }, [conversations]);
+
+  // Clear all conversations
+  const clearAllConversations = useCallback(() => {
+    setConversations([]);
+    saveConversations([]);
+    toast({
+      title: "Success",
+      description: "All conversations cleared successfully",
+    });
+  }, [saveConversations, toast]);
 
   // Load conversations on mount
   useEffect(() => {
@@ -141,6 +152,7 @@ export function useConversations() {
     getConversation,
     generateTitle,
     getTotalUsage,
+    clearAllConversations,
     loadConversations,
   };
 }
